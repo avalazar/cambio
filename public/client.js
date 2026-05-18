@@ -374,7 +374,7 @@ socket.on('game:started', (payload) => {
   } else if (payload.game === 'five-suits') {
     fsState       = payload;
     fsMyId        = payload.myId;
-    fsPlayerOrder = payload.playerOrder ?? [];
+    fsPlayerOrder = payload.fsPlayers ?? [];
     fsSelected    = new Set();
     fsSortMode    = 'rank';
     fsHandMap     = [];

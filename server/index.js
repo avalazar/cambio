@@ -185,7 +185,7 @@ io.on('connection', (socket) => {
       const playerList = playerOrder.map(id => ({ id, name: room.players.get(id).name }));
       for (const socketId of playerOrder) {
         const view = getFiveSuitsView(room.fsState, socketId);
-        io.to(socketId).emit('game:started', { game: 'five-suits', playerOrder: playerList, myId: socketId, ...view });
+        io.to(socketId).emit('game:started', { game: 'five-suits', fsPlayers: playerList, myId: socketId, ...view });
       }
       console.log(`[game:start]  ${code} — five-suits (${room.players.size}p)`);
     } else {
@@ -635,7 +635,7 @@ io.on('connection', (socket) => {
       for (const socketId of playerOrder) {
         const view = getFiveSuitsView(room.fsState, socketId);
         io.to(socketId).emit('game:started', {
-          game: 'five-suits', playerOrder: playerList, myId: socketId, ...view,
+          game: 'five-suits', fsPlayers: playerList, myId: socketId, ...view,
         });
       }
     } else return;
