@@ -1080,54 +1080,37 @@ io.on('connection', (socket) => {
     broadcastFS(code);
   });
 
-  // ── Discard one card (does NOT end the turn) ───────────────────────────────────
-  // Turn order per rules: Draw → Discard → (lay sets) → End Turn.
-  // param: index — hand index of card to discard
-  socket.on('fs:discard', ({ code, index }) => {
+  // ── Discard one card — this ENDS the turn ──────────────────────────────────────
+  // Turn order per rules: Draw → (optionally stage sets) → Discard.
+  // Discarding is the turn-ender: it lays any accompanying sets, then advances play.
+  // params:
+  //   index — hand index of the card to discard
+  //   sets  — array of arrays of hand indices, each forming a valid meld (optional).
+  //     • Normal play ('playing'): lay nothing, OR lay sets covering the ENTIRE
+  //       remaining hand after the discard (= going out). Partial lay-downs rejected.
+  //     • Final round: any disjoint collection of valid sets (partial allowed);
+  //       cards left unmelded are scored as penalty.
+  socket.on('fs:discard', ({ code, index, sets }) => {
     const room = fsRoom(code);
     if (!room) return;
     const state = room.fsState;
     if (!['playing', 'final-round'].includes(state.phase)) return;
     if (state.playerOrder[state.currentTurnIndex] !== socket.id) return;
     if (!state.hasDrawn.has(socket.id)) return;
-    if (state.hasDiscarded.has(socket.id)) return; // already discarded this turn
 
     const hand = state.playerHands[socket.id];
-    if (index < 0 || index >= hand.length) return;
+    if (!Number.isInteger(index) || index < 0 || index >= hand.length) return;
 
-    const card = hand.splice(index, 1)[0];
-    state.discardPile.push(card);
-    state.hasDiscarded.add(socket.id);
-
-    console.log(`[fs:discard]  ${code} — ${room.players.get(socket.id)?.name} discarded ${card.rank} ${card.suit}`);
-    broadcastFS(code);
-  });
-
-  // ── End turn: optionally lay down sets, then advance ───────────────────────────
-  // param: sets — array of arrays of hand indices, each forming a valid meld.
-  //   • Normal play ('playing'): lay nothing, OR lay sets that cover the ENTIRE
-  //     remaining hand (= going out). Partial lay-downs are rejected.
-  //   • Final round: any disjoint collection of valid sets (partial allowed);
-  //     cards left unmelded are scored as penalty.
-  socket.on('fs:end-turn', ({ code, sets }) => {
-    const room = fsRoom(code);
-    if (!room) return;
-    const state = room.fsState;
-    if (!['playing', 'final-round'].includes(state.phase)) return;
-    if (state.playerOrder[state.currentTurnIndex] !== socket.id) return;
-    if (!state.hasDrawn.has(socket.id)) return;
-    if (!state.hasDiscarded.has(socket.id)) return; // must discard before ending
-
-    const hand = state.playerHands[socket.id];
     const groups = Array.isArray(sets) ? sets : [];
 
-    // Validate proposed sets: each ≥3 cards, a valid meld, indices in range & disjoint.
+    // Validate proposed sets: each ≥3 cards, a valid meld, indices in range,
+    // disjoint, and never including the card being discarded.
     const usedIdx = new Set();
     const validated = [];
     for (const group of groups) {
       if (!Array.isArray(group) || group.length < 3) { socket.emit('fs:meld-invalid'); return; }
       for (const i of group) {
-        if (!Number.isInteger(i) || i < 0 || i >= hand.length || usedIdx.has(i)) {
+        if (!Number.isInteger(i) || i < 0 || i >= hand.length || i === index || usedIdx.has(i)) {
           socket.emit('fs:meld-invalid'); return;
         }
         usedIdx.add(i);
@@ -1138,19 +1121,24 @@ io.on('connection', (socket) => {
       validated.push({ type: meldType, cards });
     }
 
-    // Normal play: laying sets is all-or-nothing (must empty the hand = go out).
-    if (state.phase === 'playing' && usedIdx.size > 0 && usedIdx.size !== hand.length) {
+    // Normal play: laying sets is all-or-nothing — the sets must cover the entire
+    // hand except the single discarded card (i.e. you are going out).
+    if (state.phase === 'playing' && usedIdx.size > 0 && usedIdx.size !== hand.length - 1) {
       socket.emit('fs:meld-invalid');
       return;
     }
 
-    // Commit the melds: remove highest indices first to keep positions stable.
-    for (const i of [...usedIdx].sort((a, b) => b - a)) hand.splice(i, 1);
+    // Commit: move the discarded card to the pile, then lay the melds.
+    const discardCard = hand[index];
+    state.discardPile.push(discardCard);
+    // Remove the discard + all melded cards, highest index first to keep positions stable.
+    for (const i of [index, ...usedIdx].sort((a, b) => b - a)) hand.splice(i, 1);
     for (const g of validated) state.melds[socket.id].push(g);
 
-    // Clear per-turn flags for this player.
+    // Clear this player's draw flag.
     state.hasDrawn.delete(socket.id);
-    state.hasDiscarded.delete(socket.id);
+
+    console.log(`[fs:discard]  ${code} — ${room.players.get(socket.id)?.name} discarded ${discardCard.rank} ${discardCard.suit} (laid ${validated.length} set(s))`);
 
     // Going out: emptied the hand during normal play.
     if (state.phase === 'playing' && hand.length === 0) {
@@ -1176,7 +1164,6 @@ io.on('connection', (socket) => {
       }
     }
 
-    console.log(`[fs:end-turn] ${code} — ${room.players.get(socket.id)?.name} ended turn (laid ${validated.length} set(s))`);
     broadcastFS(code);
   });
 
@@ -1232,7 +1219,6 @@ io.on('connection', (socket) => {
     swapId(state.melds);
     swapId(state.roundScores);
     if (state.hasDrawn.has(oldId)) { state.hasDrawn.delete(oldId); state.hasDrawn.add(socket.id); }
-    if (state.hasDiscarded.has(oldId)) { state.hasDiscarded.delete(oldId); state.hasDiscarded.add(socket.id); }
     if (state.roundReadyIds.has(oldId)) { state.roundReadyIds.delete(oldId); state.roundReadyIds.add(socket.id); }
     if (state.goOutPlayerId === oldId) state.goOutPlayerId = socket.id;
 

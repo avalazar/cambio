@@ -1324,6 +1324,7 @@ body.is-sorting .us-hand-row {
 .us-sorting-card.selected {
   outline: 2px solid #64b5f6;
   box-shadow: 0 0 10px rgba(100,181,246,0.7);
+  transform: translateY(-6px);
 }
 .us-sorting-card.dragging { opacity: 0.45; transform: scale(0.95); }
 .us-sorting-card .us-card-tl {
@@ -1771,7 +1772,66 @@ body.is-sorting .us-hand-row {
   gap: 5px;
   padding: 0.15rem 0;
   min-height: 78px;
+  flex: 1 1 auto;
 }
+
+/* Hand + just-drawn card sit side by side */
+.fs-hand-play-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+}
+
+/* The just-drawn card, set apart to the right of the hand */
+.fs-drawn-slot {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 4px 4px 14px;
+  border-left: 2px dashed rgba(100, 181, 246, 0.5);
+  flex-shrink: 0;
+}
+.fs-drawn-label {
+  font-size: 0.62rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #64b5f6;
+  white-space: nowrap;
+}
+.fs-drawn-slot .fs-card {
+  outline: 2px solid rgba(100, 181, 246, 0.6);
+}
+
+/* Auto-set prompt shown while going out */
+.fs-auto-set-prompt {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  background: rgba(76, 175, 80, 0.14);
+  border: 1px solid rgba(76, 175, 80, 0.5);
+  border-radius: 6px;
+  font-size: 0.82rem;
+  color: #9ed9a2;
+}
+.fs-auto-set-yes {
+  margin-left: auto;
+  padding: 0.3rem 0.8rem;
+  font-size: 0.78rem;
+  font-weight: 700;
+  background: #4caf50;
+  border: none;
+  color: #fff;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s;
+}
+.fs-auto-set-yes:hover { background: #43a047; }
+
+/* A hand card mid-drag (manual sort) */
+.fs-card.fs-dragging { opacity: 0.4; }
 
 /* ── Five Suits cards ──────────────────────────────────────────────────────── */
 .fs-card {

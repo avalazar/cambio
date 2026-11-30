@@ -310,16 +310,20 @@ let usOriginalHand = [];   // deal order — sort indices always reference this,
 let usSortOrder    = [];   // permutation of usOriginalHand indices
 let usSelected     = null; // { type: 'tableau'|'hand'|'discard', colIndex?, cardIndex? }
 let usDragSrc      = null; // { colIdx, cardIdx } during tableau drag
+let usSortSelected = new Set(); // srcIdx values shift-selected during the sort phase
+let usSortDragGroup = null;     // srcIdx values being dragged together (sort phase)
 
 // ── Five Suits state ───────────────────────────────────────────────────────────
 let fsState       = null;
 let fsMyId        = null;
 let fsPlayerOrder = [];
 let fsSelected    = new Set(); // ORIGINAL hand indices currently selected
-let fsSortMode    = 'rank';    // 'rank' | 'suit'
+let fsSortMode    = 'rank';    // 'rank' | 'suit' | 'manual'
 let fsHandMap     = [];        // sorted display order → original hand index
 let fsLayMode     = false;     // true while the player is laying down sets
 let fsStagedSets  = [];        // array of arrays of original hand indices, staged client-side
+let fsManualSig   = null;      // manual drag order, as card signatures (used when fsSortMode === 'manual')
+let fsPendingAutoSet = null;   // { setIdxs, discardIdx } offered by the auto-set prompt, or null
 
 const FS_SUIT_SYMBOLS = { spades: '♠', hearts: '♥', clubs: '♣', diamonds: '♦', stars: '★', joker: '★' };
 const FS_RANKS = ['3','4','5','6','7','8','9','10','J','Q','K'];
@@ -366,6 +370,8 @@ socket.on('game:started', (payload) => {
     usSelected     = null;
     usDragSrc      = null;
     usDragSrcIdx   = null;
+    usSortSelected = new Set();
+    usSortDragGroup = null;
     cambioBoard.classList.add('hidden');
     usBoard.classList.remove('hidden');
     fsBoardEl.classList.add('hidden');
@@ -383,6 +389,9 @@ socket.on('game:started', (payload) => {
     fsSelected    = new Set();
     fsSortMode    = 'rank';
     fsHandMap     = [];
+    fsManualSig   = null;
+    fsLayMode     = false;
+    fsStagedSets  = [];
     cambioBoard.classList.add('hidden');
     usBoard.classList.add('hidden');
     fsBoardEl.classList.remove('hidden');
@@ -1286,7 +1295,8 @@ function renderUSSortingHand() {
     const card  = hand[srcIdx];
     const sym   = SUIT_SYMBOLS_US[card.suit];
     const color = RED_SUITS_US.has(card.suit) ? 'red' : 'black';
-    return `<div class="us-sorting-card ${color}" draggable="true" data-pos="${pos}">
+    const sel   = usSortSelected.has(srcIdx) ? ' selected' : '';
+    return `<div class="us-sorting-card ${color}${sel}" draggable="true" data-pos="${pos}">
       <span class="us-card-tl">${card.rank}<br>${sym}</span>
       <span class="us-card-suit">${sym}</span>
     </div>`;
@@ -1353,13 +1363,36 @@ function renderUSSortingHand() {
   }
 
   container.querySelectorAll('.us-sorting-card').forEach(el => {
+    // Shift/Cmd/Ctrl-click toggles a card in the multi-select; a plain click clears it.
+    el.addEventListener('click', e => {
+      const srcIdx = usSortOrder[parseInt(el.dataset.pos, 10)];
+      if (e.shiftKey || e.metaKey || e.ctrlKey) {
+        if (usSortSelected.has(srcIdx)) usSortSelected.delete(srcIdx);
+        else usSortSelected.add(srcIdx);
+      } else {
+        usSortSelected.clear();
+      }
+      renderUSSortingHand();
+    });
     el.addEventListener('dragstart', e => {
-      usDragSrcIdx = parseInt(el.dataset.pos, 10);
-      el.classList.add('dragging');
+      const pos    = parseInt(el.dataset.pos, 10);
+      const srcIdx = usSortOrder[pos];
+      usDragSrcIdx = pos;
+      // Dragging a selected card carries the whole selection; otherwise just this one.
+      if (usSortSelected.has(srcIdx) && usSortSelected.size > 1) {
+        usSortDragGroup = usSortOrder.filter(i => usSortSelected.has(i));
+      } else {
+        usSortDragGroup = [srcIdx];
+        usSortSelected.clear();
+      }
+      // Dim every card being lifted.
+      container.querySelectorAll('.us-sorting-card').forEach(c => {
+        if (usSortDragGroup.includes(usSortOrder[parseInt(c.dataset.pos, 10)])) c.classList.add('dragging');
+      });
       e.dataTransfer.effectAllowed = 'move';
     });
     el.addEventListener('dragend', () => {
-      el.classList.remove('dragging');
+      container.querySelectorAll('.us-sorting-card.dragging').forEach(c => c.classList.remove('dragging'));
       hideIndicator();
     });
   });
@@ -1383,12 +1416,18 @@ function renderUSSortingHand() {
     e.preventDefault();
     const at = insertPos ?? getInsertPos(e);
     hideIndicator();
-    if (usDragSrcIdx === null) return;
-    const newOrder = [...usSortOrder];
-    const [moved] = newOrder.splice(usDragSrcIdx, 1);
-    newOrder.splice(at > usDragSrcIdx ? at - 1 : at, 0, moved);
-    usSortOrder = newOrder;
+    const group = usSortDragGroup;
     usDragSrcIdx = null;
+    usSortDragGroup = null;
+    if (!group || group.length === 0) return;
+    // Remove the dragged cards, then re-insert them as one block at the drop point.
+    // `at` is a position in the pre-drop order; discount dragged cards before it.
+    const removedBefore = usSortOrder.slice(0, at).filter(i => group.includes(i)).length;
+    const insertAt = at - removedBefore;
+    const newOrder = usSortOrder.filter(i => !group.includes(i));
+    newOrder.splice(insertAt, 0, ...group);
+    usSortOrder = newOrder;
+    usSortSelected.clear();
     renderUSSortingHand();
   }, { signal });
 }
@@ -1739,6 +1778,53 @@ function fsBuildHandMap(hand, wildRank) {
   return indices;
 }
 
+// Stable-ish identity for a card (duplicates across the two decks share a signature).
+function fsCardSig(c) {
+  return c.joker ? 'joker' : `${c.suit}:${c.rank}`;
+}
+
+// Display order of ALL hand indices. Honours a manual drag order when one is set,
+// otherwise sorts by rank or suit. The manual order is stored as card signatures so
+// it survives draws/discards; a brand-new card (a fresh draw) falls to the end.
+function fsComputeHandOrder(hand, wildRank) {
+  if (fsSortMode === 'manual' && Array.isArray(fsManualSig)) {
+    const remaining = hand.map((_, i) => i);
+    const order = [];
+    for (const sig of fsManualSig) {
+      const pos = remaining.findIndex(i => fsCardSig(hand[i]) === sig);
+      if (pos !== -1) order.push(remaining.splice(pos, 1)[0]);
+    }
+    order.push(...remaining);
+    return order;
+  }
+  return fsBuildHandMap(hand, wildRank);
+}
+
+// Going out: is there a single discard that leaves a 3–5 card valid set behind?
+// Returns { setIdxs, discardIdx } (original hand indices) or null.
+function fsFindAutoSet(unstagedIdxs, hand, wildRank) {
+  if (unstagedIdxs.length < 4 || unstagedIdxs.length > 6) return null;
+  for (const d of unstagedIdxs) {
+    const rest = unstagedIdxs.filter(i => i !== d);
+    if (fsValidateMeld(rest.map(i => hand[i]), wildRank)) return { setIdxs: rest, discardIdx: d };
+  }
+  return null;
+}
+
+// Toggle a card's selection. Discarding uses single-select (clicking a new card
+// replaces the old one); laying down sets uses multi-select.
+function fsToggleSelect(origIdx) {
+  if (fsLayMode) {
+    if (fsSelected.has(origIdx)) fsSelected.delete(origIdx);
+    else fsSelected.add(origIdx);
+  } else if (fsSelected.has(origIdx) && fsSelected.size === 1) {
+    fsSelected.clear();
+  } else {
+    fsSelected = new Set([origIdx]);
+  }
+  renderFSBoard();
+}
+
 // Client-side mirror of the server's validateMeld (server re-validates everything).
 function fsValidateMeld(cards, wildRank) {
   if (!cards || cards.length < 3) return null;
@@ -1795,22 +1881,31 @@ function renderFSBoard() {
 
   const isMyTurn = currentTurnId === fsMyId;
   const iHaveDrawn = hasDrawn.includes(fsMyId);
-  const iHaveDiscarded = (fsState.hasDiscarded ?? []).includes(fsMyId);
   const inPlay = ['playing', 'final-round'].includes(phase);
+  // My active window: it's my turn, I've drawn, and I haven't discarded yet (discard
+  // ends the turn). This is when I may stage sets and go out.
+  const myActiveTurn = isMyTurn && iHaveDrawn && inPlay;
 
-  // Laying sets is only possible in my own post-discard window. If that window has
-  // passed (turn advanced, round changed, etc.), drop any client-side staging.
-  if (!(isMyTurn && iHaveDrawn && iHaveDiscarded && inPlay)) {
-    if (fsLayMode || fsStagedSets.length) { fsLayMode = false; fsStagedSets = []; fsSelected = new Set(); }
+  // Once that window passes (turn advanced, round changed, etc.), drop client-side
+  // staging and any lingering selection.
+  if (!myActiveTurn) {
+    if (fsLayMode || fsStagedSets.length || fsSelected.size) {
+      fsLayMode = false; fsStagedSets = []; fsSelected = new Set();
+    }
   }
   const stagedFlat = new Set(fsStagedSets.flat());
+
+  // The freshly drawn card is always the last card in hand during my active window;
+  // it's shown off to the side (unless it's been staged into a set).
+  const drawnIdx = myActiveTurn && myHand.length > 0 ? myHand.length - 1 : -1;
+  const drawnShown = drawnIdx >= 0 && !stagedFlat.has(drawnIdx);
 
   // Info bar
   document.getElementById('fs-round-num').textContent = round;
   document.getElementById('fs-wild-rank').textContent = wildRank;
 
-  // Rebuild hand map
-  fsHandMap = fsBuildHandMap(myHand, wildRank);
+  // Rebuild hand display order (manual drag order, or rank/suit sort)
+  fsHandMap = fsComputeHandOrder(myHand, wildRank);
 
   // Draw pile
   const drawPileEl = document.getElementById('fs-draw-pile');
@@ -1843,8 +1938,7 @@ function renderFSBoard() {
     const goOutName = fsPlayerOrder.find(p => p.id === goOutPlayerId)?.name ?? '?';
     if (isMyTurn) {
       turnEl.textContent = !iHaveDrawn ? 'Final round — draw a card'
-                         : !iHaveDiscarded ? 'Final round — discard a card'
-                         : 'Final round — lay down any sets you can, then End Turn';
+                         : 'Final round — lay down any sets you can, then discard to finish';
       turnEl.className = 'fs-turn-indicator my-turn';
     } else {
       const curName = fsPlayerOrder.find(p => p.id === currentTurnId)?.name ?? '?';
@@ -1857,8 +1951,8 @@ function renderFSBoard() {
   } else {
     if (isMyTurn) {
       turnEl.textContent = !iHaveDrawn ? 'Your turn — draw a card'
-                         : !iHaveDiscarded ? 'Your turn — discard a card'
-                         : 'Discard done — Go Out, or End Turn';
+                         : fsLayMode ? 'Going out — build your sets, then discard your last card'
+                         : 'Discard a card to end your turn, or Go Out';
       turnEl.className = 'fs-turn-indicator my-turn';
     } else {
       const curName = fsPlayerOrder.find(p => p.id === currentTurnId)?.name ?? '?';
@@ -1911,51 +2005,69 @@ function renderFSBoard() {
           `<div class="fs-staged-group"><span class="fs-staged-label">Set ${gi + 1}</span>` +
           `<div class="fs-staged-cards">${grp.map(i => fsCardHtml(myHand[i], false, wildRank)).join('')}</div></div>`
         ).join('')
-      : '<span class="fs-staged-empty">Select 3+ cards that form a set, then press Make Set.</span>';
+      : '<span class="fs-staged-empty">Select cards, then Make Set.</span>';
   } else {
     stagedEl.classList.add('hidden');
     stagedEl.innerHTML = '';
   }
 
-  // Hand (staged cards are hidden from the selectable hand). Cards carry their
-  // ORIGINAL hand index so selection survives sorting and staging.
+  // Hand — staged cards and the just-drawn card are shown elsewhere. Cards carry
+  // their ORIGINAL hand index so selection survives sorting and staging.
   document.getElementById('fs-hand-count').textContent = myHand.length - stagedFlat.size;
   const handEl = document.getElementById('fs-hand-row');
   handEl.innerHTML = fsHandMap
-    .filter(origIdx => !stagedFlat.has(origIdx))
+    .filter(origIdx => !stagedFlat.has(origIdx) && origIdx !== (drawnShown ? drawnIdx : -1))
     .map(origIdx => fsCardHtml(myHand[origIdx], fsSelected.has(origIdx), wildRank, origIdx))
     .join('');
+  // Hand cards are draggable so the player can hand-sort them.
+  handEl.querySelectorAll('.fs-card').forEach(el => { el.draggable = true; });
+
+  // Just-drawn card, off to the side.
+  const drawnSlot = document.getElementById('fs-drawn-slot');
+  if (drawnShown) {
+    drawnSlot.classList.remove('hidden');
+    drawnSlot.innerHTML = `<span class="fs-drawn-label">Just drew</span>` +
+      fsCardHtml(myHand[drawnIdx], fsSelected.has(drawnIdx), wildRank, drawnIdx);
+  } else {
+    drawnSlot.classList.add('hidden');
+    drawnSlot.innerHTML = '';
+  }
 
   // Sort button active states
   document.getElementById('fs-sort-rank-btn').classList.toggle('active', fsSortMode === 'rank');
   document.getElementById('fs-sort-suit-btn').classList.toggle('active', fsSortMode === 'suit');
 
-  // Action buttons — flow is Draw → Discard → (lay sets) → End Turn.
+  // Action buttons — flow is Draw → (optionally Go Out / lay sets) → Discard (ends turn).
   const discardBtn = document.getElementById('fs-discard-btn');
   const layBtn     = document.getElementById('fs-lay-btn');
   const makeSetBtn = document.getElementById('fs-make-set-btn');
   const cancelBtn  = document.getElementById('fs-cancel-lay-btn');
-  const endTurnBtn = document.getElementById('fs-end-turn-btn');
 
-  const myTurn       = isMyTurn && inPlay;
-  const beforeDiscard = myTurn && iHaveDrawn && !iHaveDiscarded;
-  const afterDiscard  = myTurn && iHaveDrawn && iHaveDiscarded;
-
-  discardBtn.disabled = !(beforeDiscard && fsSelected.size === 1);
+  // Discard is the turn-ender: enabled once I've drawn and exactly one card is picked.
+  discardBtn.disabled = !(myActiveTurn && fsSelected.size === 1);
 
   if (fsLayMode) {
     layBtn.classList.add('hidden');
     makeSetBtn.classList.remove('hidden');
     cancelBtn.classList.remove('hidden');
-    makeSetBtn.disabled = !(afterDiscard && fsSelected.size >= 3);
+    makeSetBtn.disabled = !(myActiveTurn && fsSelected.size >= 3);
   } else {
     layBtn.classList.remove('hidden');
     makeSetBtn.classList.add('hidden');
     cancelBtn.classList.add('hidden');
     layBtn.textContent = phase === 'final-round' ? 'Lay Down Sets' : 'Go Out';
-    layBtn.disabled = !afterDiscard;
+    layBtn.disabled = !myActiveTurn;
   }
-  endTurnBtn.disabled = !afterDiscard;
+
+  // Going out: offer to auto-build the last 3–5 cards into a single set.
+  const autoPrompt = document.getElementById('fs-auto-set-prompt');
+  let autoSet = null;
+  if (fsLayMode && phase !== 'final-round' && myActiveTurn) {
+    const unstaged = fsHandMap.filter(i => !stagedFlat.has(i));
+    autoSet = fsFindAutoSet(unstaged, myHand, wildRank);
+  }
+  fsPendingAutoSet = autoSet;
+  autoPrompt.classList.toggle('hidden', !autoSet);
 
   // Round-end overlay
   const roundEndOverlay = document.getElementById('fs-round-end-overlay');
@@ -2036,23 +2148,27 @@ document.getElementById('fs-scores-close').addEventListener('click', () => {
 
 document.getElementById('fs-sort-rank-btn').addEventListener('click', () => {
   fsSortMode = 'rank';
+  fsManualSig = null;
   fsSelected = new Set();
   renderFSBoard();
 });
 
 document.getElementById('fs-sort-suit-btn').addEventListener('click', () => {
   fsSortMode = 'suit';
+  fsManualSig = null;
   fsSelected = new Set();
   renderFSBoard();
 });
 
-// Discard the single selected card (step 2 of the turn).
+// Discard the single selected card — THIS ENDS THE TURN, laying any staged sets.
+// On success the server broadcasts fresh state (which clears our staging); on
+// rejection fs:meld-invalid fires and the staging is kept so the player can retry.
 document.getElementById('fs-discard-btn').addEventListener('click', () => {
   if (!fsState || fsSelected.size !== 1) return;
   const origIdx = [...fsSelected][0];
-  fsSelected = new Set();
+  const sets = fsStagedSets.slice();
   document.getElementById('fs-go-out-hint').classList.add('hidden');
-  socket.emit('fs:discard', { code: currentRoom, index: origIdx });
+  socket.emit('fs:discard', { code: currentRoom, index: origIdx, sets });
 });
 
 // Enter lay-down mode (reveals the Make Set / Cancel controls).
@@ -2060,10 +2176,7 @@ document.getElementById('fs-lay-btn').addEventListener('click', () => {
   if (!fsState) return;
   fsLayMode = true;
   fsSelected = new Set();
-  const goingOut = fsState.phase !== 'final-round';
-  fsShowHint(goingOut
-    ? 'To go out, place EVERY remaining card into valid sets, then End Turn.'
-    : 'Lay down any valid sets to avoid their penalty, then End Turn.');
+  document.getElementById('fs-go-out-hint').classList.add('hidden');
   renderFSBoard();
 });
 
@@ -2084,6 +2197,17 @@ document.getElementById('fs-make-set-btn').addEventListener('click', () => {
   renderFSBoard();
 });
 
+// Auto-set prompt: stage the detected 3–5 card set, and pre-select the leftover
+// card for discard so the player just has to press Discard to go out.
+document.getElementById('fs-auto-set-yes').addEventListener('click', () => {
+  if (!fsState || !fsPendingAutoSet) return;
+  const { setIdxs, discardIdx } = fsPendingAutoSet;
+  fsStagedSets.push(setIdxs.slice());
+  fsSelected = new Set([discardIdx]);
+  document.getElementById('fs-go-out-hint').classList.add('hidden');
+  renderFSBoard();
+});
+
 // Cancel lay-down: nothing was sent to the server, so just restore the hand.
 document.getElementById('fs-cancel-lay-btn').addEventListener('click', () => {
   fsLayMode = false;
@@ -2091,24 +2215,6 @@ document.getElementById('fs-cancel-lay-btn').addEventListener('click', () => {
   fsSelected = new Set();
   document.getElementById('fs-go-out-hint').classList.add('hidden');
   renderFSBoard();
-});
-
-// End the turn: commit any staged sets, then the server advances play.
-document.getElementById('fs-end-turn-btn').addEventListener('click', () => {
-  if (!fsState) return;
-  const stagedCount = fsStagedSets.flat().length;
-  const remaining = fsState.myHand.length - stagedCount;
-  // Normal play: laying sets is all-or-nothing (must empty the hand to go out).
-  if (fsState.phase !== 'final-round' && stagedCount > 0 && remaining > 0) {
-    fsShowHint('To go out you must place every card into a set, or press Cancel to keep your hand.');
-    return;
-  }
-  const sets = fsStagedSets.slice();
-  fsStagedSets = [];
-  fsLayMode = false;
-  fsSelected = new Set();
-  document.getElementById('fs-go-out-hint').classList.add('hidden');
-  socket.emit('fs:end-turn', { code: currentRoom, sets });
 });
 
 document.getElementById('fs-next-round-btn').addEventListener('click', () => {
@@ -2136,14 +2242,66 @@ document.getElementById('fs-discard-top').addEventListener('click', () => {
   socket.emit('fs:draw-discard', { code: currentRoom });
 });
 
-// ── Hand card click ────────────────────────────────────────────────────────────
-document.getElementById('fs-hand-row').addEventListener('click', (e) => {
+// ── Hand card / drawn card click (select) ───────────────────────────────────────
+function fsHandClick(e) {
+  if (fsHandDragMoved) return; // a drag just finished — ignore the trailing click
   const cardEl = e.target.closest('[data-card-idx]');
   if (!cardEl) return;
-  const origIdx = parseInt(cardEl.dataset.cardIdx, 10);
-  if (fsSelected.has(origIdx)) fsSelected.delete(origIdx);
-  else fsSelected.add(origIdx);
+  fsToggleSelect(parseInt(cardEl.dataset.cardIdx, 10));
+}
+document.getElementById('fs-hand-row').addEventListener('click', fsHandClick);
+document.getElementById('fs-drawn-slot').addEventListener('click', fsHandClick);
+
+// ── Hand drag-to-sort (manual ordering) ─────────────────────────────────────────
+let fsHandDragIdx   = null; // original index of the card being dragged
+let fsHandDragMoved = false;
+const fsHandRowEl = document.getElementById('fs-hand-row');
+
+fsHandRowEl.addEventListener('dragstart', (e) => {
+  const cardEl = e.target.closest('[data-card-idx]');
+  if (!cardEl) return;
+  fsHandDragIdx = parseInt(cardEl.dataset.cardIdx, 10);
+  fsHandDragMoved = false;
+  cardEl.classList.add('fs-dragging');
+  e.dataTransfer.effectAllowed = 'move';
+});
+
+fsHandRowEl.addEventListener('dragover', (e) => {
+  if (fsHandDragIdx === null) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = 'move';
+});
+
+fsHandRowEl.addEventListener('drop', (e) => {
+  if (fsHandDragIdx === null || !fsState) return;
+  e.preventDefault();
+  fsHandDragMoved = true;
+  // Which visible card did we drop before? (null = after the last one.)
+  const overEl = e.target.closest('[data-card-idx]');
+  const beforeIdx = overEl ? parseInt(overEl.dataset.cardIdx, 10) : null;
+  const hand = fsState.myHand;
+  const full = fsComputeHandOrder(hand, fsState.wildRank);
+  const from = full.indexOf(fsHandDragIdx);
+  if (from === -1) { fsHandDragIdx = null; return; }
+  full.splice(from, 1);
+  let to;
+  if (beforeIdx !== null && beforeIdx !== fsHandDragIdx) {
+    to = full.indexOf(beforeIdx);
+  } else {
+    to = full.length; // dropped on itself or past the end → leave near the end
+  }
+  full.splice(to, 0, fsHandDragIdx);
+  fsSortMode = 'manual';
+  fsManualSig = full.map(i => fsCardSig(hand[i]));
+  fsHandDragIdx = null;
   renderFSBoard();
+});
+
+fsHandRowEl.addEventListener('dragend', () => {
+  fsHandRowEl.querySelectorAll('.fs-dragging').forEach(el => el.classList.remove('fs-dragging'));
+  fsHandDragIdx = null;
+  // Clear the drag-moved guard after the trailing click has had a chance to fire.
+  setTimeout(() => { fsHandDragMoved = false; }, 0);
 });
 
 // ── Utility ────────────────────────────────────────────────────────────────────
