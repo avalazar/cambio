@@ -4,7 +4,7 @@ const { Server } = require('socket.io');
 const path = require('path');
 const { createCambioState, getPlayerView, getCardAction } = require('./cambio');
 const { createUnSolitaireState, getUnSolitaireView, canStackOnTableau, canPlaceOnFoundation, cloneUSState } = require('./unsolitaire');
-const { createFiveSuitsState, getFiveSuitsView, validateMeld, scorePenalty } = require('./fivesuits');
+const { createFiveSuitsState, getFiveSuitsView, validateMeld, scorePenalty, shuffle: fsShuffle } = require('./fivesuits');
 
 const app = express();
 const server = http.createServer(app);
@@ -1045,7 +1045,16 @@ io.on('connection', (socket) => {
     if (!['playing', 'final-round'].includes(state.phase)) return;
     if (state.playerOrder[state.currentTurnIndex] !== socket.id) return;
     if (state.hasDrawn.has(socket.id)) return;
-    if (state.deck.length === 0) return;
+
+    // Stock exhausted: reshuffle the discard pile (keeping its top card) into a
+    // fresh draw pile and continue. Standard rummy stock-replenish rule.
+    if (state.deck.length === 0) {
+      if (state.discardPile.length <= 1) return; // nothing to reshuffle
+      const top = state.discardPile.pop();
+      state.deck = fsShuffle(state.discardPile);
+      state.discardPile = [top];
+      console.log(`[fs:reshuffle] ${code} — draw pile empty, reshuffled ${state.deck.length} cards from discard`);
+    }
 
     const card = state.deck.pop();
     state.playerHands[socket.id].push(card);

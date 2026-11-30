@@ -173,4 +173,4 @@ function scorePenalty(cards, round) {
   return total;
 }
 
-module.exports = { createFiveSuitsState, getFiveSuitsView, validateMeld, scorePenalty };
+module.exports = { createFiveSuitsState, getFiveSuitsView, validateMeld, scorePenalty, shuffle };
