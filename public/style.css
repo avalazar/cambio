@@ -1714,6 +1714,31 @@ body.is-sorting .us-hand-row {
 .fs-action-btn:hover:not(:disabled) { background: #c73652; }
 .fs-action-btn:disabled { opacity: 0.35; cursor: not-allowed; }
 
+.fs-go-out-hint {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  background: rgba(200, 80, 50, 0.15);
+  border: 1px solid rgba(200, 80, 50, 0.4);
+  border-radius: 6px;
+  font-size: 0.8rem;
+  color: #e0a090;
+  margin-bottom: 4px;
+}
+.fs-go-out-cancel {
+  margin-left: auto;
+  padding: 3px 10px;
+  border: 1px solid rgba(200, 80, 50, 0.6);
+  border-radius: 4px;
+  background: transparent;
+  color: #e0a090;
+  cursor: pointer;
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+.fs-go-out-cancel:hover { background: rgba(200, 80, 50, 0.25); }
+
 .fs-hand-row {
   display: flex;
   flex-wrap: wrap;

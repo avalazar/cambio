@@ -152,8 +152,9 @@ io.on('connection', (socket) => {
   // ── Start game (host only) ─────────────────────────────────────────────────────
   socket.on('room:start', ({ code }) => {
     const room = rooms.get(code);
-    if (!room || room.hostId !== socket.id) return;
-    if (room.players.size < 2) return;
+    console.log(`[room:start] code=${code} game=${room?.game} players=${room?.players.size} hostId=${room?.hostId} socketId=${socket.id}`);
+    if (!room || room.hostId !== socket.id) { console.log('[room:start] BLOCKED: no room or not host'); return; }
+    if (room.players.size < 2) { console.log('[room:start] BLOCKED: < 2 players'); return; }
     room.phase = 'playing';
 
     if (room.game === 'cambio') {
@@ -1089,7 +1090,7 @@ io.on('connection', (socket) => {
 
     const meldCards = indices.map(i => hand[i]);
     const meldType = validateMeld(meldCards, state.round);
-    if (!meldType) return;
+    if (!meldType) { socket.emit('fs:meld-invalid'); return; }
 
     // Remove melded cards from hand (descending order to keep indices stable)
     const sortedDesc = [...indices].sort((a, b) => b - a);

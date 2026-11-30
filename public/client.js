@@ -348,6 +348,7 @@ socket.on('game:started', (payload) => {
     resetGameState();
     cambioBoard.classList.remove('hidden');
     usBoard.classList.add('hidden');
+    fsBoardEl.classList.add('hidden');
     genericGameInfo.classList.add('hidden');
     resolutionOverlay.classList.add('hidden');
     document.body.classList.remove('is-unsolitaire');
@@ -365,6 +366,7 @@ socket.on('game:started', (payload) => {
     usDragSrcIdx   = null;
     cambioBoard.classList.add('hidden');
     usBoard.classList.remove('hidden');
+    fsBoardEl.classList.add('hidden');
     genericGameInfo.classList.add('hidden');
     resolutionOverlay.classList.add('hidden');
     document.body.classList.add('is-unsolitaire');
@@ -372,6 +374,7 @@ socket.on('game:started', (payload) => {
     usUndoBtn.classList.remove('hidden');
     renderUSBoard();
   } else if (payload.game === 'five-suits') {
+    console.log('[FS] game:started received — fsPlayers:', payload.fsPlayers, 'myId:', payload.myId, 'myHand:', payload.myHand?.length, 'playerOrder:', payload.playerOrder);
     fsState       = payload;
     fsMyId        = payload.myId;
     fsPlayerOrder = payload.fsPlayers ?? [];
@@ -388,7 +391,7 @@ socket.on('game:started', (payload) => {
     document.body.classList.remove('is-unsolitaire');
     logToggleBtn.classList.remove('hidden');
     usUndoBtn.classList.add('hidden');
-    renderFSBoard();
+    try { renderFSBoard(); } catch (err) { console.error('[FS] renderFSBoard threw:', err); }
   } else {
     cambioBoard.classList.add('hidden');
     usBoard.classList.add('hidden');
@@ -1655,7 +1658,15 @@ document.getElementById('us-end-turn-btn').addEventListener('click', () => {
 
 socket.on('fs:state', (view) => {
   fsState = { ...fsState, ...view };
+  document.getElementById('fs-go-out-hint').classList.add('hidden');
   renderFSBoard();
+});
+
+socket.on('fs:meld-invalid', () => {
+  const hintEl     = document.getElementById('fs-go-out-hint');
+  const hintTextEl = document.getElementById('fs-go-out-hint-text');
+  hintTextEl.textContent = "That combination isn't a valid meld — try a different selection.";
+  hintEl.classList.remove('hidden');
 });
 
 socket.on('fs:game-over', ({ playerOrder, roundScores, totals, winnerId }) => {
@@ -1749,6 +1760,7 @@ function fsCardHtml(card, selected, wildRank, displayIdx) {
 
 function renderFSBoard() {
   if (!fsState) return;
+  console.log('[FS] renderFSBoard called, phase:', fsState.phase, 'myHand:', fsState.myHand?.length);
   const {
     myHand, discardTop, discardCount, drawCount,
     melds, playerOrder, currentTurnId, phase,
@@ -1868,7 +1880,7 @@ function renderFSBoard() {
   const meldBtn    = document.getElementById('fs-meld-btn');
   const discardBtn = document.getElementById('fs-discard-btn');
   const canAct     = isMyTurn && iHaveDrawn && ['playing', 'final-round'].includes(phase);
-  meldBtn.disabled    = !(canAct && fsSelected.size >= 3);
+  meldBtn.disabled    = !canAct;
   discardBtn.disabled = !(canAct && fsSelected.size === 1);
 
   // Round-end overlay
@@ -1961,10 +1973,24 @@ document.getElementById('fs-sort-suit-btn').addEventListener('click', () => {
 });
 
 document.getElementById('fs-meld-btn').addEventListener('click', () => {
-  if (!fsState || fsSelected.size < 3) return;
+  if (!fsState) return;
+  const hintEl     = document.getElementById('fs-go-out-hint');
+  const hintTextEl = document.getElementById('fs-go-out-hint-text');
+  if (fsSelected.size < 3) {
+    hintTextEl.textContent = 'Select 3 or more cards that form a valid meld to go out.';
+    hintEl.classList.remove('hidden');
+    return;
+  }
+  hintEl.classList.add('hidden');
   const origIndices = [...fsSelected].map(dispIdx => fsHandMap[dispIdx]);
   fsSelected = new Set();
   socket.emit('fs:meld', { code: currentRoom, indices: origIndices });
+});
+
+document.getElementById('fs-go-out-cancel').addEventListener('click', () => {
+  document.getElementById('fs-go-out-hint').classList.add('hidden');
+  fsSelected = new Set();
+  renderFSBoard();
 });
 
 document.getElementById('fs-discard-btn').addEventListener('click', () => {
