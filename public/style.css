@@ -1739,6 +1739,32 @@ body.is-sorting .us-hand-row {
 }
 .fs-go-out-cancel:hover { background: rgba(200, 80, 50, 0.25); }
 
+/* Cancel button in the lay-down controls */
+.fs-cancel-btn { background: transparent; border: 1px solid rgba(200, 80, 50, 0.6); color: #e0a090; }
+.fs-cancel-btn:hover:not(:disabled) { background: rgba(200, 80, 50, 0.25); }
+
+/* Staged (not-yet-committed) sets while laying down */
+.fs-staged-sets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px;
+  margin-bottom: 6px;
+  background: rgba(76, 175, 80, 0.10);
+  border: 1px dashed rgba(76, 175, 80, 0.5);
+  border-radius: 6px;
+}
+.fs-staged-empty { font-size: 0.8rem; color: #8ca; }
+.fs-staged-group { display: flex; align-items: center; gap: 6px; }
+.fs-staged-label {
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #7c9;
+}
+.fs-staged-cards { display: flex; gap: 3px; }
+
 .fs-hand-row {
   display: flex;
   flex-wrap: wrap;

@@ -315,9 +315,11 @@ let usDragSrc      = null; // { colIdx, cardIdx } during tableau drag
 let fsState       = null;
 let fsMyId        = null;
 let fsPlayerOrder = [];
-let fsSelected    = new Set(); // indices into sorted hand display
+let fsSelected    = new Set(); // ORIGINAL hand indices currently selected
 let fsSortMode    = 'rank';    // 'rank' | 'suit'
-let fsHandMap     = [];        // sorted display index → original hand index
+let fsHandMap     = [];        // sorted display order → original hand index
+let fsLayMode     = false;     // true while the player is laying down sets
+let fsStagedSets  = [];        // array of arrays of original hand indices, staged client-side
 
 const FS_SUIT_SYMBOLS = { spades: '♠', hearts: '♥', clubs: '♣', diamonds: '♦', stars: '★', joker: '★' };
 const FS_RANKS = ['3','4','5','6','7','8','9','10','J','Q','K'];
@@ -1663,10 +1665,7 @@ socket.on('fs:state', (view) => {
 });
 
 socket.on('fs:meld-invalid', () => {
-  const hintEl     = document.getElementById('fs-go-out-hint');
-  const hintTextEl = document.getElementById('fs-go-out-hint-text');
-  hintTextEl.textContent = "That combination isn't a valid meld — try a different selection.";
-  hintEl.classList.remove('hidden');
+  fsShowHint("The server rejected those sets — each must be a valid book or run, and in normal play going out requires placing every card. Try again or Cancel.");
 });
 
 socket.on('fs:game-over', ({ playerOrder, roundScores, totals, winnerId }) => {
@@ -1740,9 +1739,35 @@ function fsBuildHandMap(hand, wildRank) {
   return indices;
 }
 
+// Client-side mirror of the server's validateMeld (server re-validates everything).
+function fsValidateMeld(cards, wildRank) {
+  if (!cards || cards.length < 3) return null;
+  const isWild = c => c.joker || c.rank === wildRank;
+  const naturals = cards.filter(c => !isWild(c));
+  if (naturals.length === 0) return null;
+  // Book: all naturals same rank.
+  if (naturals.every(c => c.rank === naturals[0].rank)) return 'book';
+  // Run: all naturals same (non-joker) suit, no duplicate ranks, enough wilds for gaps.
+  const runSuit = naturals[0].suit;
+  if (runSuit === 'joker') return null;
+  if (!naturals.every(c => c.suit === runSuit)) return null;
+  const idxs = naturals.map(c => FS_RANKS.indexOf(c.rank));
+  if (idxs.some(i => i === -1)) return null;
+  if (new Set(idxs).size !== naturals.length) return null;
+  const gapsNeeded = (Math.max(...idxs) - Math.min(...idxs) + 1) - naturals.length;
+  const wilds = cards.filter(isWild);
+  if (wilds.length < gapsNeeded) return null;
+  return 'run';
+}
+
+function fsShowHint(msg) {
+  document.getElementById('fs-go-out-hint-text').textContent = msg;
+  document.getElementById('fs-go-out-hint').classList.remove('hidden');
+}
+
 function fsCardHtml(card, selected, wildRank, displayIdx) {
   const selClass = selected ? ' selected' : '';
-  const idxAttr  = displayIdx !== undefined ? ` data-display-idx="${displayIdx}"` : '';
+  const idxAttr  = displayIdx !== undefined ? ` data-card-idx="${displayIdx}"` : '';
   if (card.joker) {
     return `<div class="fs-card joker${selClass}"${idxAttr}>
       <span class="fs-card-tl">Jo<br>★</span>
@@ -1770,6 +1795,15 @@ function renderFSBoard() {
 
   const isMyTurn = currentTurnId === fsMyId;
   const iHaveDrawn = hasDrawn.includes(fsMyId);
+  const iHaveDiscarded = (fsState.hasDiscarded ?? []).includes(fsMyId);
+  const inPlay = ['playing', 'final-round'].includes(phase);
+
+  // Laying sets is only possible in my own post-discard window. If that window has
+  // passed (turn advanced, round changed, etc.), drop any client-side staging.
+  if (!(isMyTurn && iHaveDrawn && iHaveDiscarded && inPlay)) {
+    if (fsLayMode || fsStagedSets.length) { fsLayMode = false; fsStagedSets = []; fsSelected = new Set(); }
+  }
+  const stagedFlat = new Set(fsStagedSets.flat());
 
   // Info bar
   document.getElementById('fs-round-num').textContent = round;
@@ -1808,7 +1842,9 @@ function renderFSBoard() {
   } else if (phase === 'final-round') {
     const goOutName = fsPlayerOrder.find(p => p.id === goOutPlayerId)?.name ?? '?';
     if (isMyTurn) {
-      turnEl.textContent = iHaveDrawn ? 'Your turn — Meld or Discard (final round)' : 'Your turn — Draw a card (final round)';
+      turnEl.textContent = !iHaveDrawn ? 'Final round — draw a card'
+                         : !iHaveDiscarded ? 'Final round — discard a card'
+                         : 'Final round — lay down any sets you can, then End Turn';
       turnEl.className = 'fs-turn-indicator my-turn';
     } else {
       const curName = fsPlayerOrder.find(p => p.id === currentTurnId)?.name ?? '?';
@@ -1820,7 +1856,9 @@ function renderFSBoard() {
     turnEl.className = 'fs-turn-indicator';
   } else {
     if (isMyTurn) {
-      turnEl.textContent = iHaveDrawn ? 'Your turn — Meld or Discard' : 'Your turn — Draw a card';
+      turnEl.textContent = !iHaveDrawn ? 'Your turn — draw a card'
+                         : !iHaveDiscarded ? 'Your turn — discard a card'
+                         : 'Discard done — Go Out, or End Turn';
       turnEl.className = 'fs-turn-indicator my-turn';
     } else {
       const curName = fsPlayerOrder.find(p => p.id === currentTurnId)?.name ?? '?';
@@ -1864,24 +1902,60 @@ function renderFSBoard() {
     }).join('');
   }
 
-  // Hand
-  document.getElementById('fs-hand-count').textContent = myHand.length;
+  // Staged sets (client-side, not yet committed) — only shown while laying down.
+  const stagedEl = document.getElementById('fs-staged-sets');
+  if (fsLayMode || fsStagedSets.length) {
+    stagedEl.classList.remove('hidden');
+    stagedEl.innerHTML = fsStagedSets.length
+      ? fsStagedSets.map((grp, gi) =>
+          `<div class="fs-staged-group"><span class="fs-staged-label">Set ${gi + 1}</span>` +
+          `<div class="fs-staged-cards">${grp.map(i => fsCardHtml(myHand[i], false, wildRank)).join('')}</div></div>`
+        ).join('')
+      : '<span class="fs-staged-empty">Select 3+ cards that form a set, then press Make Set.</span>';
+  } else {
+    stagedEl.classList.add('hidden');
+    stagedEl.innerHTML = '';
+  }
+
+  // Hand (staged cards are hidden from the selectable hand). Cards carry their
+  // ORIGINAL hand index so selection survives sorting and staging.
+  document.getElementById('fs-hand-count').textContent = myHand.length - stagedFlat.size;
   const handEl = document.getElementById('fs-hand-row');
-  handEl.innerHTML = fsHandMap.map((origIdx, dispIdx) => {
-    const card = myHand[origIdx];
-    return fsCardHtml(card, fsSelected.has(dispIdx), wildRank, dispIdx);
-  }).join('');
+  handEl.innerHTML = fsHandMap
+    .filter(origIdx => !stagedFlat.has(origIdx))
+    .map(origIdx => fsCardHtml(myHand[origIdx], fsSelected.has(origIdx), wildRank, origIdx))
+    .join('');
 
   // Sort button active states
   document.getElementById('fs-sort-rank-btn').classList.toggle('active', fsSortMode === 'rank');
   document.getElementById('fs-sort-suit-btn').classList.toggle('active', fsSortMode === 'suit');
 
-  // Action buttons
-  const meldBtn    = document.getElementById('fs-meld-btn');
+  // Action buttons — flow is Draw → Discard → (lay sets) → End Turn.
   const discardBtn = document.getElementById('fs-discard-btn');
-  const canAct     = isMyTurn && iHaveDrawn && ['playing', 'final-round'].includes(phase);
-  meldBtn.disabled    = !canAct;
-  discardBtn.disabled = !(canAct && fsSelected.size === 1);
+  const layBtn     = document.getElementById('fs-lay-btn');
+  const makeSetBtn = document.getElementById('fs-make-set-btn');
+  const cancelBtn  = document.getElementById('fs-cancel-lay-btn');
+  const endTurnBtn = document.getElementById('fs-end-turn-btn');
+
+  const myTurn       = isMyTurn && inPlay;
+  const beforeDiscard = myTurn && iHaveDrawn && !iHaveDiscarded;
+  const afterDiscard  = myTurn && iHaveDrawn && iHaveDiscarded;
+
+  discardBtn.disabled = !(beforeDiscard && fsSelected.size === 1);
+
+  if (fsLayMode) {
+    layBtn.classList.add('hidden');
+    makeSetBtn.classList.remove('hidden');
+    cancelBtn.classList.remove('hidden');
+    makeSetBtn.disabled = !(afterDiscard && fsSelected.size >= 3);
+  } else {
+    layBtn.classList.remove('hidden');
+    makeSetBtn.classList.add('hidden');
+    cancelBtn.classList.add('hidden');
+    layBtn.textContent = phase === 'final-round' ? 'Lay Down Sets' : 'Go Out';
+    layBtn.disabled = !afterDiscard;
+  }
+  endTurnBtn.disabled = !afterDiscard;
 
   // Round-end overlay
   const roundEndOverlay = document.getElementById('fs-round-end-overlay');
@@ -1972,33 +2046,69 @@ document.getElementById('fs-sort-suit-btn').addEventListener('click', () => {
   renderFSBoard();
 });
 
-document.getElementById('fs-meld-btn').addEventListener('click', () => {
-  if (!fsState) return;
-  const hintEl     = document.getElementById('fs-go-out-hint');
-  const hintTextEl = document.getElementById('fs-go-out-hint-text');
-  if (fsSelected.size < 3) {
-    hintTextEl.textContent = 'Select 3 or more cards that form a valid meld to go out.';
-    hintEl.classList.remove('hidden');
-    return;
-  }
-  hintEl.classList.add('hidden');
-  const origIndices = [...fsSelected].map(dispIdx => fsHandMap[dispIdx]);
+// Discard the single selected card (step 2 of the turn).
+document.getElementById('fs-discard-btn').addEventListener('click', () => {
+  if (!fsState || fsSelected.size !== 1) return;
+  const origIdx = [...fsSelected][0];
   fsSelected = new Set();
-  socket.emit('fs:meld', { code: currentRoom, indices: origIndices });
+  document.getElementById('fs-go-out-hint').classList.add('hidden');
+  socket.emit('fs:discard', { code: currentRoom, index: origIdx });
 });
 
-document.getElementById('fs-go-out-cancel').addEventListener('click', () => {
-  document.getElementById('fs-go-out-hint').classList.add('hidden');
+// Enter lay-down mode (reveals the Make Set / Cancel controls).
+document.getElementById('fs-lay-btn').addEventListener('click', () => {
+  if (!fsState) return;
+  fsLayMode = true;
   fsSelected = new Set();
+  const goingOut = fsState.phase !== 'final-round';
+  fsShowHint(goingOut
+    ? 'To go out, place EVERY remaining card into valid sets, then End Turn.'
+    : 'Lay down any valid sets to avoid their penalty, then End Turn.');
   renderFSBoard();
 });
 
-document.getElementById('fs-discard-btn').addEventListener('click', () => {
-  if (!fsState || fsSelected.size !== 1) return;
-  const dispIdx = [...fsSelected][0];
-  const origIdx = fsHandMap[dispIdx];
+// Validate the current selection and stage it as a set (client-side only).
+document.getElementById('fs-make-set-btn').addEventListener('click', () => {
+  if (!fsState) return;
+  const idxs = [...fsSelected];
+  if (idxs.length < 3) { fsShowHint('Select 3 or more cards to form a set.'); return; }
+  const cards = idxs.map(i => fsState.myHand[i]);
+  const type = fsValidateMeld(cards, fsState.wildRank);
+  if (!type) {
+    fsShowHint("Not a valid set — need a book (same rank) or run (consecutive, same suit). Wilds & jokers can fill in.");
+    return;
+  }
+  fsStagedSets.push(idxs);
   fsSelected = new Set();
-  socket.emit('fs:discard', { code: currentRoom, index: origIdx });
+  document.getElementById('fs-go-out-hint').classList.add('hidden');
+  renderFSBoard();
+});
+
+// Cancel lay-down: nothing was sent to the server, so just restore the hand.
+document.getElementById('fs-cancel-lay-btn').addEventListener('click', () => {
+  fsLayMode = false;
+  fsStagedSets = [];
+  fsSelected = new Set();
+  document.getElementById('fs-go-out-hint').classList.add('hidden');
+  renderFSBoard();
+});
+
+// End the turn: commit any staged sets, then the server advances play.
+document.getElementById('fs-end-turn-btn').addEventListener('click', () => {
+  if (!fsState) return;
+  const stagedCount = fsStagedSets.flat().length;
+  const remaining = fsState.myHand.length - stagedCount;
+  // Normal play: laying sets is all-or-nothing (must empty the hand to go out).
+  if (fsState.phase !== 'final-round' && stagedCount > 0 && remaining > 0) {
+    fsShowHint('To go out you must place every card into a set, or press Cancel to keep your hand.');
+    return;
+  }
+  const sets = fsStagedSets.slice();
+  fsStagedSets = [];
+  fsLayMode = false;
+  fsSelected = new Set();
+  document.getElementById('fs-go-out-hint').classList.add('hidden');
+  socket.emit('fs:end-turn', { code: currentRoom, sets });
 });
 
 document.getElementById('fs-next-round-btn').addEventListener('click', () => {
@@ -2028,15 +2138,11 @@ document.getElementById('fs-discard-top').addEventListener('click', () => {
 
 // ── Hand card click ────────────────────────────────────────────────────────────
 document.getElementById('fs-hand-row').addEventListener('click', (e) => {
-  const cardEl = e.target.closest('[data-display-idx]');
+  const cardEl = e.target.closest('[data-card-idx]');
   if (!cardEl) return;
-  const dispIdx = parseInt(cardEl.dataset.displayIdx, 10);
-  if (fsSelected.has(dispIdx)) {
-    fsSelected.delete(dispIdx);
-  } else {
-    fsSelected.add(dispIdx);
-  }
-  // Update just the action buttons and card selection states without full re-render
+  const origIdx = parseInt(cardEl.dataset.cardIdx, 10);
+  if (fsSelected.has(origIdx)) fsSelected.delete(origIdx);
+  else fsSelected.add(origIdx);
   renderFSBoard();
 });
 

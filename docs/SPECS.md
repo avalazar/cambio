@@ -83,17 +83,20 @@ On a player's turn, they must:
 \* Jokers are always wild in every round.
 
 \#\#\# 5.3 Turn Flow  
-On a player's turn, they must:  
+Every turn follows the order \*\*Draw → Discard → (lay down sets) → End Turn\*\*:  
 1\. \*\*Draw:\*\* Take the top card from the face-down draw pile OR the top card from the face-up discard pile.  
-2\. \*\*Meld (Optional):\*\* Lay down valid combinations of cards.  
+2\. \*\*Discard:\*\* Discard exactly one card to the face-up discard pile.  
+3\. \*\*Lay down sets (optional):\*\* Form valid combinations and lay them face-up on the table. A set is validated when laid; cards in a laid set score 0.  
     \* \*\*Books:\*\* 3 or more cards of the exact same rank (e.g., three 5s).  
     \* \*\*Runs:\*\* 3 or more consecutive cards of the \*same suit\* (e.g., 6, 7, 8 of Green Clubs).  
-3\. \*\*Discard:\*\* Discard exactly one card to the face-up discard pile to end the turn.
+    \* During \*\*normal play\*\* laying down is all-or-nothing: you may only lay sets if your \*entire\* remaining hand forms sets — which means you are going out (see §5.4). Otherwise you keep your hand.  
+    \* During the \*\*final round\*\* (after someone has gone out) you may lay down \*any\* valid sets you can form (partial is allowed); every card you can't place stays in hand and is scored.  
+4\. \*\*End Turn:\*\* Press "End Turn" to pass play to the next player.
 
 \#\#\# 5.4 Going Out & Scoring  
-\* A player "goes out" by melding their entire hand and discarding their final card.   
-\* Once a player goes out, all other players get exactly \*\*one final turn\*\* to draw, meld as much as they can, and discard.  
-\* \*\*Scoring:\*\* Any cards left in a player's hand that cannot be melded count as penalty points.  
+\* A player "goes out" when, after drawing and discarding, every remaining card in their hand is laid down in valid sets (hand emptied) on End Turn.   
+\* Once a player goes out, all other players get exactly \*\*one final turn\*\* to draw, discard, lay down as many valid sets as they can, and End Turn.  
+\* \*\*Scoring:\*\* Any cards left in a player's hand that were not laid down in a set count as penalty points (cards that could be melded score 0 only if actually laid down during that player's final turn).  
     \* Cards 3 through 9: Face value  
     \* Cards 10 through King: 10 points  
     \* Wild Cards (Current round's wild rank): 20 points  

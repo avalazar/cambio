@@ -71,6 +71,7 @@ function createFiveSuitsState(playerIds, round = 1, prevScores = null) {
     finalTurnsRemaining: 0,
     goOutPlayerId: null,
     hasDrawn: new Set(),
+    hasDiscarded: new Set(),
     roundReadyIds: new Set(),
   };
 }
@@ -97,6 +98,7 @@ function getFiveSuitsView(state, playerId) {
     wildRank,
     roundScores:    state.roundScores,
     hasDrawn:       [...state.hasDrawn],
+    hasDiscarded:   [...state.hasDiscarded],
     goOutPlayerId:  state.goOutPlayerId,
     handSizes,
   };
