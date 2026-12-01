@@ -335,6 +335,14 @@ h2 {
 .game-name { font-size: 0.95rem; font-weight: 600; color: #e0e0e0; }
 .game-option.active .game-name { color: #e94560; }
 .game-desc { font-size: 0.72rem; color: #666; }
+.game-avg {
+  margin-top: 0.3rem;
+  font-size: 0.66rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: #5a8fc0;
+}
+.game-option.active .game-avg { color: #7aa8d8; }
 
 .host-note { font-size: 0.78rem; color: #555; margin-top: 0.5rem; }
 

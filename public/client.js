@@ -263,6 +263,32 @@ socket.on('rooms:list', (openRooms) => {
     </div>`).join('');
 });
 
+// ── Average play-time per game genre ─────────────────────────────────────────────
+let gameAverages = {};
+
+function formatAvgMs(ms) {
+  const totalSec = Math.round(ms / 1000);
+  const m = Math.floor(totalSec / 60);
+  const s = totalSec % 60;
+  if (m === 0) return `${s}s`;
+  if (s === 0) return `${m} min`;
+  return `${m}m ${s}s`;
+}
+
+function renderGameAverages() {
+  document.querySelectorAll('.game-avg').forEach(el => {
+    const stat = gameAverages[el.dataset.avgFor];
+    el.textContent = stat && stat.avgMs != null
+      ? `avg game: ${formatAvgMs(stat.avgMs)}`
+      : 'no games yet';
+  });
+}
+
+socket.on('stats:averages', (avgs) => {
+  gameAverages = avgs || {};
+  renderGameAverages();
+});
+
 // ── Lobby ──────────────────────────────────────────────────────────────────────
 socket.on('room:update', ({ hostId, players, game, canStart }) => {
   const isHost = myId === hostId;

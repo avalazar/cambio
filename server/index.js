@@ -5,6 +5,7 @@ const path = require('path');
 const { createCambioState, getPlayerView, getCardAction } = require('./cambio');
 const { createUnSolitaireState, getUnSolitaireView, canStackOnTableau, canPlaceOnFoundation, cloneUSState } = require('./unsolitaire');
 const { createFiveSuitsState, getFiveSuitsView, validateMeld, scorePenalty, shuffle: fsShuffle } = require('./fivesuits');
+const stats = require('./stats');
 
 const app = express();
 const server = http.createServer(app);
@@ -36,6 +37,27 @@ function getOpenRooms() {
 
 function broadcastRoomList() {
   io.to('global').emit('rooms:list', getOpenRooms());
+}
+
+// ── Game-duration stats ──────────────────────────────────────────────────────
+// Timing per game lives on the room so it spans multi-round games (Five Suits)
+// and restarts. The clock starts at the first card move and a game is only
+// recorded if it reaches an official end.
+function markFirstMove(room) {
+  if (room && !room.gameStartAt) room.gameStartAt = Date.now();
+}
+
+function recordGameEnd(room) {
+  if (!room || !room.gameStartAt) return; // never moved a card, or already recorded
+  stats.recordGame(room.game, Date.now() - room.gameStartAt);
+  room.gameStartAt = null;
+  broadcastAverages();
+}
+
+// Averages are global, and lobby players sit in their room channel (not 'global'),
+// so push to every connected socket.
+function broadcastAverages() {
+  io.emit('stats:averages', stats.getAverages());
 }
 
 // Advance the turn index. Returns the next player's ID, or 'resolve' if the game ends.
@@ -71,6 +93,7 @@ function triggerResolution(room, code) {
 
   const playerList = state.playerOrder.map(id => ({ id, name: room.players.get(id)?.name ?? id }));
   io.to(code).emit('game:over', { hands, scores, playerOrder: playerList, cambioCallerId: state.cambioCallerId, callerPenalty, winnerId });
+  recordGameEnd(room);
   console.log(`[game:over]   ${code} — winner: ${room.players.get(winnerId)?.name} (${scores[winnerId]} pts)`);
 }
 
@@ -99,6 +122,7 @@ function matchKey(card) {
 io.on('connection', (socket) => {
   console.log(`[connect]    ${socket.id}`);
   socket.join('global');
+  socket.emit('stats:averages', stats.getAverages());
 
   // ── Room list ──────────────────────────────────────────────────────────────────
   socket.on('rooms:get', () => { socket.emit('rooms:list', getOpenRooms()); });
@@ -156,6 +180,7 @@ io.on('connection', (socket) => {
     if (!room || room.hostId !== socket.id) { console.log('[room:start] BLOCKED: no room or not host'); return; }
     if (room.players.size < 2) { console.log('[room:start] BLOCKED: < 2 players'); return; }
     room.phase = 'playing';
+    room.gameStartAt = null; // clock starts at the first card move
 
     if (room.game === 'cambio') {
       const playerIds = [...room.players.keys()];
@@ -225,6 +250,7 @@ io.on('connection', (socket) => {
     if (state.playerOrder[state.currentTurnIndex] !== socket.id) return;
     if (state.drawnCard) return;
     if (state.deck.length === 0) return;
+    markFirstMove(room);
     const card = state.deck.pop();
     state.drawnCard = { card, drawnBy: socket.id };
     socket.emit('card:drawn', { card });
@@ -508,6 +534,7 @@ io.on('connection', (socket) => {
     const discardKey = matchKey(state.discardPile.at(-1));
     const slot = myHand[slotIndex];
     if (slot.empty) return;
+    markFirstMove(room);
 
     if (matchKey(slot.card) === discardKey) {
       state.discardPile.push(slot.card);
@@ -557,6 +584,7 @@ io.on('connection', (socket) => {
     const discardKey = matchKey(state.discardPile.at(-1));
     const targetCard = targetHand[targetSlot].card;
     if (targetHand[targetSlot].empty || myHand[mySlot].empty) return;
+    markFirstMove(room);
 
     if (matchKey(targetCard) === discardKey) {
       // Discard the opponent's matched card; tombstone keeps slot positions stable.
@@ -599,6 +627,7 @@ io.on('connection', (socket) => {
     const room = rooms.get(code);
     if (!room || !room.players.has(socket.id)) return;
 
+    room.gameStartAt = null; // clock starts at the first card move
     // Alternate who goes first each game.
     room.gameCount = (room.gameCount ?? 0) + 1;
     const rawIds = [...room.players.keys()];
@@ -730,6 +759,7 @@ io.on('connection', (socket) => {
 
     // All validations passed — snapshot before mutating.
     pushHistory(state);
+    markFirstMove(room);
 
     if (targetType === 'foundation') {
       state.foundations[card.suit].push(card);
@@ -752,6 +782,7 @@ io.on('connection', (socket) => {
     const won = Object.values(state.foundations).every(p => p.length === 13);
     if (won) {
       state.phase = 'resolution';
+      recordGameEnd(room);
       io.to(code).emit('us:game-over', { result: 'win' });
       return;
     }
@@ -769,6 +800,7 @@ io.on('connection', (socket) => {
     const myDiscard = state.playerDiscards[socket.id];
     if (myHand.length === 0) return;
     pushHistory(state);
+    markFirstMove(room);
     const card = myHand.shift();
     myDiscard.push(card);
     state.drawnThisTurn.delete(socket.id);
@@ -800,6 +832,7 @@ io.on('connection', (socket) => {
 
     // All validations passed — snapshot before mutating.
     pushHistory(state);
+    markFirstMove(room);
 
     // Move the stack
     src.splice(cardIndex, stack.length);
@@ -844,6 +877,7 @@ io.on('connection', (socket) => {
     const hand = state.playerHands[socket.id];
     if (hand.length === 0) return;
     pushHistory(state);
+    markFirstMove(room);
     state.drawnThisTurn.add(socket.id);
     state.playerDiscards[socket.id].push(hand.shift());
     console.log(`[us:draw]     ${code} — ${room.players.get(socket.id)?.name} drew to discard`);
@@ -862,6 +896,7 @@ io.on('connection', (socket) => {
     if (!card.faceUp) return;
     if (!canPlaceOnFoundation(card, state.foundations[card.suit])) return;
     pushHistory(state);
+    markFirstMove(room);
     col.pop();
     if (col.length > 0 && !col.at(-1).faceUp) col.at(-1).faceUp = true;
     state.foundations[card.suit].push(card);
@@ -869,6 +904,7 @@ io.on('connection', (socket) => {
     const won = Object.values(state.foundations).every(p => p.length === 13);
     if (won) {
       state.phase = 'resolution';
+      recordGameEnd(room);
       io.to(code).emit('us:game-over', { result: 'win' });
       return;
     }
@@ -888,6 +924,7 @@ io.on('connection', (socket) => {
     const card = pile.at(-1);
     if (!canStackOnTableau(card, col.at(-1) ?? null)) return;
     pushHistory(state);
+    markFirstMove(room);
     pile.pop();
     col.push({ ...card, faceUp: true });
     console.log(`[us:f-tab]    ${code} — ${card.rank}${card.suit[0]} foundation → col${toCol}`);
@@ -917,6 +954,7 @@ io.on('connection', (socket) => {
     state.phase = 'resolution';
     const name = room.players.get(socket.id)?.name ?? '?';
     console.log(`[us:give-up]  ${code} — ${name} gave up`);
+    recordGameEnd(room);
     broadcastUS(code);
     io.to(code).emit('us:game-over', { result: 'loss', givenUpBy: socket.id });
   });
@@ -948,6 +986,7 @@ io.on('connection', (socket) => {
     }
 
     state.phase = 'resolution';
+    recordGameEnd(room);
     console.log(`[us:autocomplete] ${code} — ${room.players.get(socket.id)?.name} auto-completed`);
     broadcastUS(code);
     io.to(code).emit('us:game-over', { result: 'win' });
@@ -1029,6 +1068,7 @@ io.on('connection', (socket) => {
         totals,
         winnerId,
       });
+      recordGameEnd(room);
       console.log(`[fs:game-over] ${code} — winner: ${room.players.get(winnerId)?.name}`);
     } else {
       state.phase = 'round-end';
@@ -1045,6 +1085,7 @@ io.on('connection', (socket) => {
     if (!['playing', 'final-round'].includes(state.phase)) return;
     if (state.playerOrder[state.currentTurnIndex] !== socket.id) return;
     if (state.hasDrawn.has(socket.id)) return;
+    markFirstMove(room);
 
     // Stock exhausted: reshuffle the discard pile (keeping its top card) into a
     // fresh draw pile and continue. Standard rummy stock-replenish rule.
@@ -1072,6 +1113,7 @@ io.on('connection', (socket) => {
     if (state.playerOrder[state.currentTurnIndex] !== socket.id) return;
     if (state.hasDrawn.has(socket.id)) return;
     if (state.discardPile.length === 0) return;
+    markFirstMove(room);
 
     const card = state.discardPile.pop();
     state.playerHands[socket.id].push(card);
