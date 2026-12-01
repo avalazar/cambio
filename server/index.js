@@ -20,11 +20,38 @@ app.use(express.static(path.join(__dirname, '..', 'public')));
 // rooms: Map<roomCode, { code, hostId, players: Map<socketId, {id, name}>, game, phase }>
 const rooms = new Map();
 
+// Player-count limits per game (inclusive). The lobby join cap, the start
+// checks, and canStart all read from this so they can never drift apart.
+const GAME_LIMITS = {
+  'cambio':       { min: 2, max: 4 },
+  'un-solitaire': { min: 2, max: 2 },
+  'five-suits':   { min: 2, max: 6 },
+};
+
+function playerLimits(game) {
+  return GAME_LIMITS[game] || GAME_LIMITS.cambio;
+}
+
+function canStartGame(room) {
+  const { min, max } = playerLimits(room.game);
+  return room.players.size >= min && room.players.size <= max;
+}
+
+const ROOM_CODE_LENGTH = 4;
+const MAX_NAME_LENGTH = 20;
+const US_HISTORY_LIMIT = 30; // undo-history cap for Un-Solitaire
+const MIN_MELD_SIZE = 3;     // Five Suits: a book or run needs at least 3 cards
+
+// Moves play to the next player. Caller handles any game-specific skip rules.
+function advanceTurn(state) {
+  state.currentTurnIndex = (state.currentTurnIndex + 1) % state.playerOrder.length;
+}
+
 function generateRoomCode() {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
   let code;
   do {
-    code = Array.from({ length: 4 }, () => chars[Math.floor(Math.random() * chars.length)]).join('');
+    code = Array.from({ length: ROOM_CODE_LENGTH }, () => chars[Math.floor(Math.random() * chars.length)]).join('');
   } while (rooms.has(code));
   return code;
 }
@@ -32,7 +59,7 @@ function generateRoomCode() {
 function getOpenRooms() {
   return [...rooms.values()]
     .filter(r => r.phase === 'lobby')
-    .map(r => ({ code: r.code, game: r.game, playerCount: r.players.size, maxPlayers: 4 }));
+    .map(r => ({ code: r.code, game: r.game, playerCount: r.players.size, maxPlayers: playerLimits(r.game).max }));
 }
 
 function broadcastRoomList() {
@@ -69,7 +96,7 @@ function doAdvanceTurn(state, count = true) {
   }
   // Advance, skipping the Cambio caller during the final round.
   do {
-    state.currentTurnIndex = (state.currentTurnIndex + 1) % state.playerOrder.length;
+    advanceTurn(state);
   } while (state.phase === 'final-round' && state.playerOrder[state.currentTurnIndex] === state.cambioCallerId);
   return state.playerOrder[state.currentTurnIndex];
 }
@@ -129,7 +156,7 @@ io.on('connection', (socket) => {
 
   // ── Create room ────────────────────────────────────────────────────────────────
   socket.on('room:create', ({ name }) => {
-    const trimmedName = (name || '').trim().slice(0, 20) || 'Host';
+    const trimmedName = (name || '').trim().slice(0, MAX_NAME_LENGTH) || 'Host';
     const code = generateRoomCode();
     const room = {
       code, hostId: socket.id,
@@ -152,8 +179,8 @@ io.on('connection', (socket) => {
     const room = rooms.get(upperCode);
     if (!room) { socket.emit('room:error', { message: `Room "${upperCode}" not found.` }); return; }
     if (room.phase !== 'lobby') { socket.emit('room:error', { message: 'That game has already started.' }); return; }
-    if (room.players.size >= 4) { socket.emit('room:error', { message: 'Room is full.' }); return; }
-    const trimmedName = (name || '').trim().slice(0, 20) || `Player ${room.players.size + 1}`;
+    if (room.players.size >= playerLimits(room.game).max) { socket.emit('room:error', { message: 'Room is full.' }); return; }
+    const trimmedName = (name || '').trim().slice(0, MAX_NAME_LENGTH) || `Player ${room.players.size + 1}`;
     room.players.set(socket.id, { id: socket.id, name: trimmedName });
     socket.leave('global');
     socket.join(upperCode);
@@ -167,7 +194,7 @@ io.on('connection', (socket) => {
   socket.on('room:selectGame', ({ code, game }) => {
     const room = rooms.get(code);
     if (!room || room.hostId !== socket.id) return;
-    if (!['cambio', 'un-solitaire', 'five-suits'].includes(game)) return;
+    if (!GAME_LIMITS[game]) return;
     room.game = game;
     emitRoomUpdate(code);
     broadcastRoomList();
@@ -178,7 +205,7 @@ io.on('connection', (socket) => {
     const room = rooms.get(code);
     console.log(`[room:start] code=${code} game=${room?.game} players=${room?.players.size} hostId=${room?.hostId} socketId=${socket.id}`);
     if (!room || room.hostId !== socket.id) { console.log('[room:start] BLOCKED: no room or not host'); return; }
-    if (room.players.size < 2) { console.log('[room:start] BLOCKED: < 2 players'); return; }
+    if (!canStartGame(room)) { console.log(`[room:start] BLOCKED: ${room.players.size} players out of range for ${room.game}`); return; }
     room.phase = 'playing';
     room.gameStartAt = null; // clock starts at the first card move
 
@@ -193,7 +220,6 @@ io.on('connection', (socket) => {
       }
       console.log(`[game:start]  ${code} — cambio (${room.players.size}p, ${room.cambioState.deck.length} cards left)`);
     } else if (room.game === 'un-solitaire') {
-      if (room.players.size !== 2) return; // requires exactly 2 players
       const playerIds = [...room.players.keys()];
       room.usState = createUnSolitaireState(playerIds);
       const { playerOrder } = room.usState;
@@ -204,7 +230,6 @@ io.on('connection', (socket) => {
       }
       console.log(`[game:start]  ${code} — un-solitaire`);
     } else if (room.game === 'five-suits') {
-      if (room.players.size < 2 || room.players.size > 6) return;
       const playerIds = [...room.players.keys()];
       room.fsState = createFiveSuitsState(playerIds, 1, null);
       const { playerOrder } = room.fsState;
@@ -685,7 +710,7 @@ io.on('connection', (socket) => {
 
   function pushHistory(state) {
     state.history.push(cloneUSState(state));
-    if (state.history.length > 30) state.history.shift();
+    if (state.history.length > US_HISTORY_LIMIT) state.history.shift();
   }
 
   function broadcastUS(code) {
@@ -771,7 +796,7 @@ io.on('connection', (socket) => {
     if (source === 'hand') {
       myHand.shift();
       state.drawnThisTurn.delete(socket.id);
-      state.currentTurnIndex = (state.currentTurnIndex + 1) % state.playerOrder.length;
+      advanceTurn(state);
     } else {
       myDiscard.pop();
     }
@@ -804,7 +829,7 @@ io.on('connection', (socket) => {
     const card = myHand.shift();
     myDiscard.push(card);
     state.drawnThisTurn.delete(socket.id);
-    state.currentTurnIndex = (state.currentTurnIndex + 1) % state.playerOrder.length;
+    advanceTurn(state);
     console.log(`[us:discard]  ${code} — ${room.players.get(socket.id)?.name} discarded ${card.rank}${card.suit[0]}`);
     broadcastUS(code);
   });
@@ -861,7 +886,7 @@ io.on('connection', (socket) => {
     }
     pushHistory(state);
     state.drawnThisTurn.delete(socket.id);
-    state.currentTurnIndex = (state.currentTurnIndex + 1) % state.playerOrder.length;
+    advanceTurn(state);
     console.log(`[us:end-turn] ${code} — ${room.players.get(socket.id)?.name} ended turn`);
     broadcastUS(code);
   });
@@ -1150,7 +1175,7 @@ io.on('connection', (socket) => {
     const usedIdx = new Set();
     const validated = [];
     for (const group of groups) {
-      if (!Array.isArray(group) || group.length < 3) { socket.emit('fs:meld-invalid'); return; }
+      if (!Array.isArray(group) || group.length < MIN_MELD_SIZE) { socket.emit('fs:meld-invalid'); return; }
       for (const i of group) {
         if (!Number.isInteger(i) || i < 0 || i >= hand.length || i === index || usedIdx.has(i)) {
           socket.emit('fs:meld-invalid'); return;
@@ -1197,11 +1222,11 @@ io.on('connection', (socket) => {
     }
 
     // Advance turn index, skipping goOutPlayerId during final-round.
-    state.currentTurnIndex = (state.currentTurnIndex + 1) % state.playerOrder.length;
+    advanceTurn(state);
     if (state.phase === 'final-round' && state.goOutPlayerId) {
       let safety = 0;
       while (state.playerOrder[state.currentTurnIndex] === state.goOutPlayerId) {
-        state.currentTurnIndex = (state.currentTurnIndex + 1) % state.playerOrder.length;
+        advanceTurn(state);
         if (++safety >= state.playerOrder.length) break;
       }
     }
@@ -1297,7 +1322,7 @@ function emitRoomUpdate(code) {
     code: room.code, hostId: room.hostId,
     players: [...room.players.values()],
     game: room.game, phase: room.phase,
-    canStart: room.players.size >= 2,
+    canStart: canStartGame(room),
   });
 }
 

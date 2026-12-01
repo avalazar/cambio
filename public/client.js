@@ -45,6 +45,7 @@ let cambioConfirmPending = false;
 const GAME_LABELS  = { cambio: 'Cambio', 'un-solitaire': 'Un-Solitaire', 'five-suits': 'Five Suits' };
 const SUIT_SYMBOLS = { hearts: '♥', diamonds: '♦', clubs: '♣', spades: '♠' };
 const RED_SUITS    = new Set(['hearts', 'diamonds']);
+const TOAST_DURATION_MS = 2800; // how long a non-sticky toast stays visible
 
 const ACTION_LABELS = {
   peek:              'Peek',
@@ -158,7 +159,7 @@ function showToast(msg, type = '', sticky = false) {
   toastEl.className   = `toast${type ? ' ' + type : ''}${sticky ? ' action-msg' : ''}`;
   toastEl.classList.remove('hidden');
   if (!sticky) {
-    toastTimer = setTimeout(() => { toastEl.classList.add('hidden'); toastIsSticky = false; }, 2800);
+    toastTimer = setTimeout(() => { toastEl.classList.add('hidden'); toastIsSticky = false; }, TOAST_DURATION_MS);
   }
 }
 

@@ -3,6 +3,11 @@
 const RANKS = ['3','4','5','6','7','8','9','10','J','Q','K'];
 const SUITS = ['spades','hearts','clubs','diamonds','stars'];
 
+const MIN_MELD_SIZE = 3;      // a book or run needs at least 3 cards
+const JOKER_PENALTY = 50;     // leftover-card penalties at round end
+const WILD_PENALTY = 20;      // the round's wild rank
+const HIGH_CARD_PENALTY = 10; // 10, J, Q, K
+
 function buildDeck() {
   const cards = [];
   for (const suit of SUITS) {
@@ -107,7 +112,7 @@ function getFiveSuitsView(state, playerId) {
  * Returns 'book', 'run', or null.
  */
 function validateMeld(cards, round) {
-  if (!cards || cards.length < 3) return null;
+  if (!cards || cards.length < MIN_MELD_SIZE) return null;
   const wildRank = RANKS[round - 1];
 
   function isWild(card) {
@@ -158,11 +163,11 @@ function scorePenalty(cards, round) {
   let total = 0;
   for (const card of cards) {
     if (card.joker) {
-      total += 50;
+      total += JOKER_PENALTY;
     } else if (card.rank === wildRank) {
-      total += 20;
+      total += WILD_PENALTY;
     } else if (['10','J','Q','K'].includes(card.rank)) {
-      total += 10;
+      total += HIGH_CARD_PENALTY;
     } else {
       // ranks 3-9: face value
       total += parseInt(card.rank, 10);
